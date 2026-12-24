@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Copyright 2026 Philip Bui. SPDX-License-Identifier: Apache-2.0
+#
+# gpu-lease: one lock for one GPU, shared by a long batch job and a small service.
+#
+# The batch job owns the GPU while it runs. Between its own steps it can yield when someone else wants the GPU, but never more
+# often than --min-run, so it cannot starve. The lock is a flock on a file descriptor the job inherits, so it lasts as long as
+# the job and frees itself when the job dies.
+#
+#   gpu-lease run --label <L> [--wait <s>] -- <cmd...>   take the lock (wait up to s, default 0), run cmd, exit with its code.
+#                                                        Busy: exit 75 and one line naming the holder.
+#   gpu-lease held                                       exit 0 and print the holder line if held, exit 1 if free. Never blocks.
+#   gpu-lease check                                      exit 0 when the lock is free or its job lives. Exit 1 when the lock is
+#                                                        held and the job in the holder line is gone: a helper the job left
+#                                                        behind keeps it. Prints one line, which names the helper's pids.
+#   gpu-lease want <label>                               write <label> to <dir>/want: ask the batch job to yield
+#   gpu-lease wanted [--max-age <s>]                     exit 0 if want exists and is younger than max-age (default 900)
+#   gpu-lease clear-want                                 remove want
+#   gpu-lease yield --min-run <s> --max-wait <s>         for a batch job between steps, holding no lock. Returns at once if
+#                                                        not wanted or if last-yield is younger than min-run. Otherwise it
+#                                                        records last-yield and polls until want is gone and the lock is
+#                                                        free, or max-wait passes. Prints one line saying what it did.
+#   gpu-lease status                                     holder, want, last-yield in one block
+#   gpu-lease help                                       this text
+#
+# Exit codes besides the command's own: 75 busy, 2 bad usage or an unusable state directory. Times are whole seconds.
+#
+# Environment:
+#   GPU_LEASE_DIR             state directory, default ${XDG_STATE_HOME:-~/.local/state}/gpu-lease. One directory is one lock.
+#   GPU_LEASE_POLL            seconds between polls in yield, default 10
+#   GPU_LEASE_ON_YIELD        command that yield runs when it steps aside, for example to start the waiting service. Default none.
+#   GPU_LEASE_NOHOLDER_GRACE  yield continues if nobody has taken the GPU after this many seconds, default 180
+#
+# Holder line: pid=<the job's pid> label=<L> since=<iso8601> start=<ticks>. start is the job's start time (/proc/<pid>/stat
+# field 22). Compare it if you read <dir>/holder yourself, because after a crash or a reboot another process can have the pid.
+
+set -uo pipefail
+
+die() { echo "gpu-lease: $*" >&2; exit 2; }
+# need_int <name> <value>: whole seconds only, checked before the value reaches shell arithmetic.
+need_int() { [[ "$2" =~ ^(0|[1-9][0-9]*)$ ]] || die "$1 needs whole seconds, got '$2'"; }
+
+case "${1:-}" in help|-h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0;; esac
+
+DIR="${GPU_LEASE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/gpu-lease}"
+POLL="${GPU_LEASE_POLL:-10}"
+LOCK="$DIR/lock"; HOLDER="$DIR/holder"; WANT="$DIR/want"; LASTY="$DIR/last-yield"
+command -v flock >/dev/null || die "flock not found (util-linux)"
+# Without this check an unwritable lock file would read as a busy GPU.
+mkdir -p "$DIR" && : >>"$LOCK" || die "cannot write to $DIR"
+
+age() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
+
+# held_line: print the holder line and return 0 when the lock is held, return 1 when free.
+held_line() {
+  exec 8>>"$LOCK"
+  if flock -n 8; then exec 8>&-; return 1; fi
+  exec 8>&-
+  cat "$HOLDER" 2>/dev/null || echo "pid=? label=? since=?"
+  return 0
+}
+
+# start_of <pid>: the start time of a process in clock ticks, empty when it is gone. The name in the file can hold spaces.
+start_of() { local s; s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0; set -f; set -- ${s##*) }; echo "${20:-}"; }
+
+# job_lives <holder line>: the line's job still runs. Without a start time the pid decides.
+job_lives() {
+  local pid start now
+  pid="$(sed -n 's/^pid=\([0-9]*\) .*/\1/p' <<<"$1")"; start="$(sed -n 's/.* start=\([0-9]*\)$/\1/p' <<<"$1")"
+  [ -n "$pid" ] || return 1
+  now="$(start_of "$pid")"
+  [ -n "$now" ] && { [ -z "$start" ] || [ "$start" = "$now" ]; }
+}
+
+cmd_check() {
+  local h who
+  for _ in 1 2 3; do  # a wrapper needs a moment between the job's end and the unlock
+    if ! h="$(held_line)"; then echo "free"; return 0; fi
+    if job_lives "$h"; then echo "held: $h"; return 0; fi
+    sleep 1
+  done
+  who="$(find /proc/[0-9]*/fd -lname "$(readlink -f "$LOCK")" 2>/dev/null | cut -d/ -f3 | sort -un | paste -sd' ' -)"
+  echo "the job is gone and the lock is still held ($h). A process it left behind holds it: ${who:-unknown}. No other GPU job can start until that process ends"
+  return 1
+}
+
+wanted() {
+  local max=900
+  [ "${1:-}" = "--max-age" ] && max="${2:?--max-age needs seconds}"
+  need_int --max-age "$max"
+  [ -f "$WANT" ] && [ "$(age "$WANT")" -lt "$max" ]
+}
+
+cmd_run() {
+  local label="" wait=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --label) label="${2:?}"; shift 2;;
+      --wait) wait="${2:?}"; shift 2;;
+      --) shift; break;;
+      *) die "run: unknown argument $1";;
+    esac
+  done
+  [ -n "$label" ] && [ $# -gt 0 ] || die "usage: run --label <L> [--wait <s>] -- <cmd...>"
+  need_int --wait "$wait"
+  exec 9>>"$LOCK"
+  # wait 0 still allows 0.3 s, so a concurrent `held` probe (which briefly takes the lock) is not mistaken for a holder.
+  if [ "$wait" -gt 0 ]; then flock -w "$wait" 9; else flock -w 0.3 9; fi || {
+    echo "gpu-lease: busy, held by $(cat "$HOLDER" 2>/dev/null || echo unknown)" >&2
+    exit 75
+  }
+  # The job inherits fd 9 and the holder line names the job, so a wrapper that is killed leaves both in place and a second
+  # job stays out. A signal to the whole group (Ctrl-C, a service stop) ends the job, and this shell then cleans up: the
+  # traps do nothing but keep it alive until the job has ended. A handler, unlike an ignored signal, is not inherited by the job.
+  local rc=0
+  trap : INT TERM HUP
+  ( me=$BASHPID; echo "pid=$me label=$label since=$(date -Iseconds) start=$(start_of "$me")" > "$HOLDER"; exec "$@" ) || rc=$?
+  # The job is over. The unlock is explicit, because a helper it left in the background still has fd 9 open.
+  rm -f "$HOLDER"
+  flock -u 9
+  exit $rc
+}
+
+# Milliseconds: $SECONDS counts clock-second ticks, so a "2 s" wait measured with it could end after 1.03 s.
+now_ms() { local t="${EPOCHREALTIME//[!0-9]/}"; echo $((t / 1000)); }
+
+cmd_yield() {
+  local minrun="" maxwait="" grace="${GPU_LEASE_NOHOLDER_GRACE:-180}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --min-run) minrun="${2:?}"; shift 2;;
+      --max-wait) maxwait="${2:?}"; shift 2;;
+      *) die "yield: unknown argument $1";;
+    esac
+  done
+  [ -n "$minrun" ] && [ -n "$maxwait" ] || die "usage: yield --min-run <s> --max-wait <s>"
+  need_int --min-run "$minrun"; need_int --max-wait "$maxwait"; need_int GPU_LEASE_NOHOLDER_GRACE "$grace"
+  # The want file's presence decides, never its age: whoever wrote it removes it when done. With an age cut-off a want could
+  # expire just before the service starts, and the batch job would resume with no window given.
+  if [ ! -f "$WANT" ]; then echo "gpu-lease yield: nobody wants the GPU, continuing"; return 0; fi
+  if [ -f "$LASTY" ] && [ "$(age "$LASTY")" -lt "$minrun" ]; then
+    echo "gpu-lease yield: last yield was $(age "$LASTY")s ago, under min-run ${minrun}s, continuing"; return 0
+  fi
+  touch "$LASTY"
+  if [ -n "${GPU_LEASE_ON_YIELD:-}" ]; then sh -c "$GPU_LEASE_ON_YIELD" >/dev/null 2>&1 || true; fi
+  local t0 ms seen=0
+  t0="$(now_ms)"
+  while :; do
+    held_line >/dev/null && seen=1
+    ms=$(($(now_ms) - t0))
+    if [ ! -f "$WANT" ] && ! held_line >/dev/null; then
+      echo "gpu-lease yield: yielded, GPU free after $((ms / 1000))s"; return 0
+    fi
+    if [ $seen -eq 0 ] && [ "$ms" -ge $((grace * 1000)) ]; then
+      echo "gpu-lease yield: nobody took the GPU within ${grace}s, continuing"; return 0
+    fi
+    if [ "$ms" -ge $((maxwait * 1000)) ]; then
+      echo "gpu-lease yield: gave up after $((ms / 1000))s (max-wait ${maxwait}s), continuing"; return 0
+    fi
+    sleep "$POLL"
+  done
+}
+
+cmd_status() {
+  local h
+  if h="$(held_line)"; then echo "holder:     $h"; else echo "holder:     none (lock free)"; fi
+  if [ -f "$WANT" ]; then echo "want:       $(cat "$WANT") (age $(age "$WANT")s)"; else echo "want:       none"; fi
+  if [ -f "$LASTY" ]; then echo "last-yield: $(age "$LASTY")s ago"; else echo "last-yield: never"; fi
+}
+
+sub="${1:-}"; [ $# -gt 0 ] && shift
+case "$sub" in
+  run) cmd_run "$@";;
+  held) held_line;;
+  check) cmd_check;;
+  want) [ -n "${1:-}" ] || die "usage: want <label>"; echo "$1" > "$WANT";;
+  wanted) wanted "$@";;
+  clear-want) rm -f "$WANT";;
+  yield) cmd_yield "$@";;
+  status) cmd_status;;
+  *) die "usage: gpu-lease run|held|check|want|wanted|clear-want|yield|status|help";;
+esac
