@@ -11,6 +11,7 @@ import signal
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -85,6 +86,12 @@ def test_run_holds_lock_and_held_sees_it(lease):
         end_group(p)
 
 
+def test_parallel_held_calls_all_report_a_free_lock_as_free(lease):
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda _: lease("held").returncode, range(400)))
+    assert codes.count(1) == 400, f"{codes.count(0)} of 400 calls reported a holder"
+
+
 def test_run_exits_with_command_code_and_frees_lock(lease):
     r = lease("run", "--label", "x", "--", "bash", "-c", "exit 7")
     assert r.returncode == 7
@@ -146,6 +153,20 @@ def test_a_signal_to_the_whole_group_leaves_no_holder_line(lease, sig):
     os.killpg(p.pid, sig)
     assert p.wait(60) != 0
     assert not (lease.dir / "holder").exists() and lease("held").returncode == 1
+
+
+def test_sigterm_to_the_wrapper_alone_leaves_the_job_running(lease):
+    p = lease.spawn("run", "--label", "train", "--", "sleep", "60")
+    try:
+        job = _wait_job(lease, p)
+        p.terminate()
+        time.sleep(1)
+        assert p.poll() is None and f"pid={job} " in lease("held").stdout
+        os.kill(job, signal.SIGTERM)
+        assert p.wait(60) == 128 + signal.SIGTERM
+        assert lease("held").returncode == 1
+    finally:
+        end_group(p)
 
 
 def test_a_helper_that_outlives_job_and_wrapper_is_named(lease):
@@ -213,6 +234,22 @@ def test_yield_returns_at_once_inside_min_run(lease):
     assert "min-run" in r.stdout
 
 
+def test_the_readme_batch_loop_stops_when_run_gives_up(lease):
+    loop = next(b for b in (SCRIPT.parent / "README.md").read_text().split("```bash\n") if b.startswith("for step")).split("```")[0]
+    for a, b in [("--wait 900 --", "--wait 1 --"), ("./train_step", "echo ran step")]:
+        assert a in loop
+        loop = loop.replace(a, b)
+    p = lease.spawn("run", "--label", "indexer", "--", "sleep", "60")
+    try:
+        _wait_job(lease, p)
+        env = {**os.environ, "GPU_LEASE_DIR": str(lease.dir), "PATH": f"{SCRIPT.parent}:{os.environ['PATH']}"}
+        r = subprocess.run(["bash", "-c", loop], env=env, capture_output=True, text=True)
+        assert r.returncode == 75 and "ran step" not in r.stdout
+        assert r.stderr.count("busy, held by") == 1, r.stderr
+    finally:
+        end_group(p)
+
+
 def test_yield_waits_until_want_cleared(lease):
     lease("want", "indexer")
     threading.Timer(2.0, lambda: lease("clear-want")).start()
@@ -253,6 +290,20 @@ def test_yield_continues_when_nobody_takes_the_gpu(lease):
     r = lease("yield", "--min-run", "0", "--max-wait", "60", GPU_LEASE_NOHOLDER_GRACE="2")
     assert r.returncode == 0 and "nobody took the GPU" in r.stdout, r.stdout
     assert time.time() - t0 < 60, "it waited out --max-wait"
+
+
+@pytest.mark.parametrize("hook", ["rm -f '{want}'", ""], ids=["want-cleared", "still-wanted"])
+def test_yield_keeps_waiting_while_the_other_job_holds_the_gpu(lease, hook):
+    """Neither a cleared want nor the no-holder grace ends the wait while the lock is held. Only --max-wait does."""
+    lease("want", "indexer")
+    p = lease.spawn("run", "--label", "indexer", "--", "sleep", "60")
+    try:
+        _wait_job(lease, p)
+        env = {"GPU_LEASE_ON_YIELD": hook.format(want=lease.dir / "want"), "GPU_LEASE_NOHOLDER_GRACE": "1"}
+        r = lease("yield", "--min-run", "0", "--max-wait", "3", **env)
+        assert r.returncode == 0 and "gave up after" in r.stdout, r.stdout
+    finally:
+        end_group(p)
 
 
 def test_status_block(lease):

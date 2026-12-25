@@ -37,7 +37,7 @@ The batch job runs each step under its own lease and calls `yield` between steps
 ```bash
 for step in 1 2 3; do
   gpu-lease yield --min-run 1800 --max-wait 900
-  gpu-lease run --label train --wait 900 -- ./train_step "$step"
+  gpu-lease run --label train --wait 900 -- ./train_step "$step" || exit
 done
 ```
 
@@ -49,7 +49,7 @@ gpu-lease run --label indexer --wait 3600 -- ./index_batch
 gpu-lease clear-want
 ```
 
-`--min-run 1800` means at least 30 minutes between two yields. `--max-wait 900` means the batch job goes on after 15 minutes even if the other job has not finished; `run` still waits for the lock.
+`--min-run 1800` means at least 30 minutes between two yields. `--max-wait 900` means `yield` stops waiting after 15 minutes even if the other job has not finished. `run` then waits for the lock for up to its own `--wait`, here another 15 minutes, and exits with code 75 if it does not get it. `|| exit` ends the batch script when that happens or when a step fails, so no later step runs.
 
 `gpu-lease help` lists every command and environment variable.
 
@@ -63,13 +63,16 @@ gpu-lease clear-want
 - It does not stop a running job. A job that never calls `yield` is never interrupted.
 - It is not a queue. Waiting jobs have no guaranteed order.
 - It handles one GPU per state directory, on one machine, for one user. It does not share between users or hosts.
+- It does not stop the job when SIGTERM goes to the `gpu-lease run` wrapper alone, as `kill $!` does. The wrapper waits for the job to end. To stop the job, signal the pid that `gpu-lease held` prints, or the whole process group.
+- It does not wait for background processes. When the command ends normally, the lock is freed even if a process it started in the background is still running and may still use the GPU.
 - If both the wrapper and its job are killed, a background process the job left behind keeps the lock until it ends. `gpu-lease check` names that process.
 
 ## Related
 
 - [gflow](https://github.com/AndPuQing/gflow): a job scheduler for one Linux machine with a queue, priorities and time limits. The better choice if you want a real queue.
 - [GPU Task Spooler](https://github.com/justanhduc/task-spooler): queues jobs and gives them free GPUs.
-- [gpu-lock](https://github.com/mvrozanti/mandragora/tree/master/agent-skills/gpu-lock), [gpu-lockfile-skill](https://github.com/EvanDarwin/gpu-lockfile-skill) and [gpu-cpu-mutex](https://github.com/zionboggan/gpu-cpu-mutex): locks that wrap a command in much the same way.
+- [gpu-lock](https://github.com/mvrozanti/mandragora/tree/master/agent-skills/gpu-lock) and [gpu-cpu-mutex](https://github.com/zionboggan/gpu-cpu-mutex): locks that wrap a command in much the same way.
+- [gpu-lockfile-skill](https://github.com/EvanDarwin/gpu-lockfile-skill): a command wrapper for coding agents that share a GPU. It runs waiting jobs in arrival order and lets jobs marked `--shared` run side by side. `gpu-lease` does neither; it adds `yield`, which lets a batch job step aside between steps.
 - [gpu-lease by twitzelbos](https://github.com/twitzelbos/gpu-lease): same name, different tool. It pauses named services during a lease.
 - [llm-d-rl-time-slicing](https://github.com/llm-d-incubation/llm-d-rl-time-slicing): jobs acquire and yield GPUs at natural break points, on Kubernetes.
 - Slurm's [PreemptExemptTime](https://slurm.schedmd.com/preempt.html) sets a minimum run time before preemption, the same idea as `--min-run`.

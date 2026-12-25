@@ -3,9 +3,9 @@
 #
 # gpu-lease: one lock for one GPU, shared by a long batch job and a small service.
 #
-# The batch job owns the GPU while it runs. Between its own steps it can yield when someone else wants the GPU, but never more
-# often than --min-run, so it cannot starve. The lock is a flock on a file descriptor the job inherits, so it lasts as long as
-# the job and frees itself when the job dies.
+# The batch job owns the GPU while it runs. Between its own steps it can yield when someone else wants the GPU, at most once
+# per --min-run. The lock is a flock on a file descriptor the job inherits, so it lasts as long as the job and frees itself when
+# the job dies.
 #
 #   gpu-lease run --label <L> [--wait <s>] -- <cmd...>   take the lock (wait up to s, default 0), run cmd, exit with its code.
 #                                                        Busy: exit 75 and one line naming the holder.
@@ -54,7 +54,8 @@ age() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
 # held_line: print the holder line and return 0 when the lock is held, return 1 when free.
 held_line() {
   exec 8>>"$LOCK"
-  if flock -n 8; then exec 8>&-; return 1; fi
+  # A shared lock: probes that run at the same time do not see each other as a holder, and the job's exclusive lock still shows.
+  if flock -sn 8; then exec 8>&-; return 1; fi
   exec 8>&-
   cat "$HOLDER" 2>/dev/null || echo "pid=? label=? since=?"
   return 0
