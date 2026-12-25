@@ -278,6 +278,20 @@ def test_yield_continues_when_nobody_takes_the_gpu(lease):
     assert time.time() - t0 < 60, "it waited out --max-wait"
 
 
+@pytest.mark.parametrize("hook", ["rm -f '{want}'", ""], ids=["want-cleared", "still-wanted"])
+def test_yield_keeps_waiting_while_the_other_job_holds_the_gpu(lease, hook):
+    """Neither a cleared want nor the no-holder grace ends the wait while the lock is held. Only --max-wait does."""
+    lease("want", "indexer")
+    p = lease.spawn("run", "--label", "indexer", "--", "sleep", "60")
+    try:
+        _wait_job(lease, p)
+        env = {"GPU_LEASE_ON_YIELD": hook.format(want=lease.dir / "want"), "GPU_LEASE_NOHOLDER_GRACE": "1"}
+        r = lease("yield", "--min-run", "0", "--max-wait", "3", **env)
+        assert r.returncode == 0 and "gave up after" in r.stdout, r.stdout
+    finally:
+        end_group(p)
+
+
 def test_status_block(lease):
     r = lease("status")
     assert r.returncode == 0
