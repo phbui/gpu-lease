@@ -54,7 +54,8 @@ age() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
 # held_line: print the holder line and return 0 when the lock is held, return 1 when free.
 held_line() {
   exec 8>>"$LOCK"
-  if flock -n 8; then exec 8>&-; return 1; fi
+  # A shared lock: probes that run at the same time do not see each other as a holder, and the job's exclusive lock still shows.
+  if flock -sn 8; then exec 8>&-; return 1; fi
   exec 8>&-
   cat "$HOLDER" 2>/dev/null || echo "pid=? label=? since=?"
   return 0
