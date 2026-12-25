@@ -11,6 +11,7 @@ import signal
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,12 @@ def test_run_holds_lock_and_held_sees_it(lease):
         assert f"pid={job} label=train since=" in r.stdout
     finally:
         end_group(p)
+
+
+def test_parallel_held_calls_all_report_a_free_lock_as_free(lease):
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda _: lease("held").returncode, range(400)))
+    assert codes.count(1) == 400, f"{codes.count(0)} of 400 calls reported a holder"
 
 
 def test_run_exits_with_command_code_and_frees_lock(lease):
