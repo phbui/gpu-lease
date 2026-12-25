@@ -220,6 +220,22 @@ def test_yield_returns_at_once_inside_min_run(lease):
     assert "min-run" in r.stdout
 
 
+def test_the_readme_batch_loop_stops_when_run_gives_up(lease):
+    loop = next(b for b in (SCRIPT.parent / "README.md").read_text().split("```bash\n") if b.startswith("for step")).split("```")[0]
+    for a, b in [("--wait 900 --", "--wait 1 --"), ("./train_step", "echo ran step")]:
+        assert a in loop
+        loop = loop.replace(a, b)
+    p = lease.spawn("run", "--label", "indexer", "--", "sleep", "60")
+    try:
+        _wait_job(lease, p)
+        env = {**os.environ, "GPU_LEASE_DIR": str(lease.dir), "PATH": f"{SCRIPT.parent}:{os.environ['PATH']}"}
+        r = subprocess.run(["bash", "-c", loop], env=env, capture_output=True, text=True)
+        assert r.returncode == 75 and "ran step" not in r.stdout
+        assert r.stderr.count("busy, held by") == 1, r.stderr
+    finally:
+        end_group(p)
+
+
 def test_yield_waits_until_want_cleared(lease):
     lease("want", "indexer")
     threading.Timer(2.0, lambda: lease("clear-want")).start()
