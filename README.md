@@ -63,13 +63,16 @@ gpu-lease clear-want
 - It does not stop a running job. A job that never calls `yield` is never interrupted.
 - It is not a queue. Waiting jobs have no guaranteed order.
 - It handles one GPU per state directory, on one machine, for one user. It does not share between users or hosts.
+- It does not stop the job when SIGTERM goes to the `gpu-lease run` wrapper alone, as `kill $!` does. The wrapper waits for the job to end. To stop the job, signal the pid that `gpu-lease held` prints, or the whole process group.
+- It does not wait for background processes. When the command ends normally, the lock is freed even if a process it started in the background is still running and may still use the GPU.
 - If both the wrapper and its job are killed, a background process the job left behind keeps the lock until it ends. `gpu-lease check` names that process.
 
 ## Related
 
 - [gflow](https://github.com/AndPuQing/gflow): a job scheduler for one Linux machine with a queue, priorities and time limits. The better choice if you want a real queue.
 - [GPU Task Spooler](https://github.com/justanhduc/task-spooler): queues jobs and gives them free GPUs.
-- [gpu-lock](https://github.com/mvrozanti/mandragora/tree/master/agent-skills/gpu-lock), [gpu-lockfile-skill](https://github.com/EvanDarwin/gpu-lockfile-skill) and [gpu-cpu-mutex](https://github.com/zionboggan/gpu-cpu-mutex): locks that wrap a command in much the same way.
+- [gpu-lock](https://github.com/mvrozanti/mandragora/tree/master/agent-skills/gpu-lock) and [gpu-cpu-mutex](https://github.com/zionboggan/gpu-cpu-mutex): locks that wrap a command in much the same way.
+- [gpu-lockfile-skill](https://github.com/EvanDarwin/gpu-lockfile-skill): a command wrapper for coding agents that share a GPU. It runs waiting jobs in arrival order and lets jobs marked `--shared` run side by side. `gpu-lease` does neither; it adds `yield`, which lets a batch job step aside between steps.
 - [gpu-lease by twitzelbos](https://github.com/twitzelbos/gpu-lease): same name, different tool. It pauses named services during a lease.
 - [llm-d-rl-time-slicing](https://github.com/llm-d-incubation/llm-d-rl-time-slicing): jobs acquire and yield GPUs at natural break points, on Kubernetes.
 - Slurm's [PreemptExemptTime](https://slurm.schedmd.com/preempt.html) sets a minimum run time before preemption, the same idea as `--min-run`.

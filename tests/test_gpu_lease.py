@@ -155,6 +155,20 @@ def test_a_signal_to_the_whole_group_leaves_no_holder_line(lease, sig):
     assert not (lease.dir / "holder").exists() and lease("held").returncode == 1
 
 
+def test_sigterm_to_the_wrapper_alone_leaves_the_job_running(lease):
+    p = lease.spawn("run", "--label", "train", "--", "sleep", "60")
+    try:
+        job = _wait_job(lease, p)
+        p.terminate()
+        time.sleep(1)
+        assert p.poll() is None and f"pid={job} " in lease("held").stdout
+        os.kill(job, signal.SIGTERM)
+        assert p.wait(60) == 128 + signal.SIGTERM
+        assert lease("held").returncode == 1
+    finally:
+        end_group(p)
+
+
 def test_a_helper_that_outlives_job_and_wrapper_is_named(lease):
     """With the wrapper killed nobody unlocks, so a helper keeps the lock under the pid of a job that has ended."""
     helper = lease.dir / "helper"
