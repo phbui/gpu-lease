@@ -1,6 +1,39 @@
 # gpu-lease
 
-A lock for one shared GPU on one Linux machine: it records who holds the GPU, frees when the job ends, and lets a long batch job step aside between its own steps.
+[![PyPI](https://img.shields.io/pypi/v/gpu-lease.svg)](https://pypi.org/project/gpu-lease/)
+[![CI](https://github.com/phbui/gpu-lease/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/phbui/gpu-lease/actions/workflows/test.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/phbui/gpu-lease/blob/main/LICENSE)
+[![Platform: Linux](https://img.shields.io/badge/platform-linux-blue.svg)](#install)
+
+**A lock for one shared GPU on one Linux machine.** It records who holds the GPU, frees when the job ends, and lets a long batch job step aside between its own steps.
+
+## Why
+
+One GPU often serves a long batch job and a small job that needs it for a few minutes. Started together, they compete for its memory. Started in turn, the small job waits until the long one is finished. `gpu-lease` gives the GPU to one job at a time and gives the long job a point between its steps where it can let the other one in.
+
+## Features
+
+- **One holder at a time.** `run` starts your command under the lock. A second `run` waits as long as you allow, or exits with code 75 and names the holder.
+- **No stale locks after a crash.** The kernel holds the lock for the job and drops it when the job ends or crashes. See [How it works](#how-it-works).
+- **Stepping aside.** `yield` lets a batch job give up the GPU between steps when another job has asked for it, and `--min-run` limits how often. See [Stepping aside](#stepping-aside).
+- **Leftovers are named.** `check` prints the pids of a process that still keeps the lock after its job has gone.
+- **One bash script.** It needs no GPU library, no service and no root access.
+
+## Install
+
+```bash
+uv tool install gpu-lease
+```
+
+`pipx install gpu-lease` works too. The tool is one file, so a copy on your `PATH` also does:
+
+```bash
+git clone https://github.com/phbui/gpu-lease && install -Dm755 gpu-lease/gpu-lease ~/.local/bin/gpu-lease
+```
+
+It is one bash script. It needs Linux, bash 5 and `flock` from util-linux, and no GPU library.
+
+## Quick start
 
 ```bash
 gpu-lease run --label train -- sleep 5 &      # stands in for a training job
@@ -21,20 +54,6 @@ exit code 75
 eval has the GPU
 free again
 ```
-
-## Install
-
-```bash
-uv tool install gpu-lease
-```
-
-`pipx install gpu-lease` works too. The tool is one file, so a copy on your `PATH` also does:
-
-```bash
-git clone https://github.com/phbui/gpu-lease && install -Dm755 gpu-lease/gpu-lease ~/.local/bin/gpu-lease
-```
-
-It is one bash script. It needs Linux, bash 5 and `flock` from util-linux, and no GPU library. `uvx pytest -q` runs the tests, which need no GPU.
 
 ## Stepping aside
 
@@ -83,4 +102,20 @@ gpu-lease clear-want
 - [llm-d-rl-time-slicing](https://github.com/llm-d-incubation/llm-d-rl-time-slicing): jobs acquire and yield GPUs at natural break points, on Kubernetes.
 - Slurm's [PreemptExemptTime](https://slurm.schedmd.com/preempt.html) sets a minimum run time before preemption, the same idea as `--min-run`.
 
-Written with Claude Code under my direction. Apache-2.0, see [LICENSE](LICENSE).
+## Security
+
+The lock is advisory, and every command runs with your permissions. [SECURITY.md](https://github.com/phbui/gpu-lease/blob/main/SECURITY.md) lists what the tool runs and stores on your machine, and how to report a vulnerability privately.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](https://github.com/phbui/gpu-lease/blob/main/CONTRIBUTING.md) says how to run the tests and what a good change looks like.
+
+```sh
+uvx pytest -q
+```
+
+## Licence and citation
+
+Apache-2.0, in [LICENSE](https://github.com/phbui/gpu-lease/blob/main/LICENSE). [CITATION.cff](https://github.com/phbui/gpu-lease/blob/main/CITATION.cff) gives the citation for this software, and [CHANGELOG.md](https://github.com/phbui/gpu-lease/blob/main/CHANGELOG.md) tracks releases.
+
+**AI assistance.** Written with Claude Code under my direction.
