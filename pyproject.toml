@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gpu-lease"
-version = "0.1.0"
+version = "0.1.1"
 description = "A lock for one shared GPU that lets batch jobs yield between steps"
 readme = "README.md"
 license = "Apache-2.0"
