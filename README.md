@@ -77,4 +77,4 @@ gpu-lease clear-want
 - [llm-d-rl-time-slicing](https://github.com/llm-d-incubation/llm-d-rl-time-slicing): jobs acquire and yield GPUs at natural break points, on Kubernetes.
 - Slurm's [PreemptExemptTime](https://slurm.schedmd.com/preempt.html) sets a minimum run time before preemption, the same idea as `--min-run`.
 
-Written with Claude Code under my direction; I read and tested it. Apache-2.0, see [LICENSE](LICENSE).
+Written with Claude Code under my direction. Apache-2.0, see [LICENSE](LICENSE).
