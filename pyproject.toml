@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpu-lease"
+version = "0.1.0"
+description = "A lock for one shared GPU that lets batch jobs yield between steps"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Philip Bui", email = "phi.bui@nyu.edu" }]
+requires-python = ">=3.8"
+classifiers = ["Operating System :: POSIX :: Linux"]
+
+[project.urls]
+Repository = "https://github.com/phbui/gpu-lease"
+
+[tool.setuptools]
+packages = []
+script-files = ["gpu-lease"]
