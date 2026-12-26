@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "gpu-lease"
+abstract: "A lock for one shared GPU on one Linux machine. It records who holds the GPU, frees when the job ends or crashes, and lets a long batch job step aside between its own steps."
+authors:
+  - family-names: Bui
+    given-names: Philip
+    affiliation: "New York University"
+repository-code: "https://github.com/phbui/gpu-lease"
+url: "https://pypi.org/project/gpu-lease/"
+license: Apache-2.0
+version: 0.1.1
+date-released: "2026-12-26"
+keywords:
+  - GPU
+  - lock
+  - flock
+  - job scheduling
+  - batch jobs
