@@ -25,6 +25,12 @@ free again
 ## Install
 
 ```bash
+uv tool install gpu-lease
+```
+
+`pipx install gpu-lease` works too. The tool is one file, so a copy on your `PATH` also does:
+
+```bash
 git clone https://github.com/phbui/gpu-lease && install -Dm755 gpu-lease/gpu-lease ~/.local/bin/gpu-lease
 ```
 
